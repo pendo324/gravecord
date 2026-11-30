@@ -1,0 +1,101 @@
+# Builds gravecord from source for Arch, with gpui's Wayland and X11 back ends, screen sharing through the
+# ScreenCast portal and keybinds through the GlobalShortcuts portal. Follows _branch; bump _zedcommit with the Zed
+# commit pinned in gravecord's README.
+pkgname=gravecord
+pkgver=0.3.2.r0
+pkgrel=1
+pkgdesc='Unofficial native Discord client written in Rust on GPUI (experimental on Linux)'
+arch=('x86_64')
+url='https://github.com/pendo324/gravecord'
+license=('GPL-3.0-or-later')
+depends=(
+  'alsa-lib'
+  'dbus'
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'gst-plugin-pipewire'
+  'gst-plugins-base'
+  'gst-plugins-base-libs'
+  'gstreamer'
+  'hicolor-icon-theme'
+  'libpulse'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'speech-dispatcher'
+  'vulkan-driver'
+  'vulkan-icd-loader'
+  'wayland'
+  'xdg-desktop-portal'
+  'zlib'
+)
+makedepends=('git' 'rustup' 'clang' 'cmake' 'nasm' 'pkgconf' 'vulkan-headers' 'libx11')
+options=('!lto' '!debug')
+_branch=linux-screenshare-keybinds
+_zedcommit=b5cd310b3b54dfc659fcc06453e6358843dfe216
+_toolchain=1.98.1
+source=(
+  "$pkgname::git+$url.git#branch=$_branch"
+  "zed-$_zedcommit.tar.gz::https://codeload.github.com/zed-industries/zed/tar.gz/$_zedcommit"
+)
+sha256sums=('SKIP'
+            '95ba8be49302b5b4de8df0ae54350056c13fc90a23f2fe104cd54837a0977186')
+
+pkgver() {
+  cd "$pkgname"
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  rm -rf vendor/zed
+  mkdir -p vendor
+  mv "$srcdir/zed-$_zedcommit" vendor/zed
+  patch -d vendor/zed -Np1 -i "$srcdir/$pkgname/patches/gpui.patch"
+
+  export RUSTUP_TOOLCHAIN=$_toolchain
+  rustup toolchain install --profile minimal "$_toolchain"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  # rust-toolchain.toml names the Windows MSVC toolchain; use the same release for Linux.
+  export RUSTUP_TOOLCHAIN=$_toolchain
+  export CARGO_TARGET_DIR="$srcdir/target"
+  export GRAVECORD_BUILD_COMMIT=$(git rev-parse HEAD)
+  export GRAVECORD_BUILD_DIRTY=0
+  unset GRAVECORD_CHANNEL GRAVECORD_BUILD_VERSION
+  cargo build --frozen --release -p gravecord
+}
+
+package() {
+  cd "$pkgname"
+  local lib="$pkgdir/usr/lib/$pkgname"
+  # The app looks for app/assets beside its (symlink-resolved) executable.
+  install -Dm755 "$srcdir/target/release/gravecord" "$lib/gravecord"
+  install -dm755 "$lib/app"
+  cp -r --no-preserve=ownership app/assets "$lib/app/assets"
+  find "$lib/app/assets" -type d -exec chmod 755 {} +
+  find "$lib/app/assets" -type f -exec chmod 644 {} +
+  # Its autostart entry names the icon beside the executable.
+  install -Dm644 app/assets/branding/gravecord/app/gravecord_256.png "$lib/gravecord.png"
+
+  install -dm755 "$pkgdir/usr/bin"
+  ln -s "/usr/lib/$pkgname/gravecord" "$pkgdir/usr/bin/gravecord"
+
+  install -Dm644 packaging/arch/gravecord.desktop "$pkgdir/usr/share/applications/gravecord.desktop"
+  local size
+  for size in 16 20 24 32 40 48 64 256; do
+    install -Dm644 "app/assets/branding/gravecord/app/gravecord_$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/gravecord.png"
+  done
+  install -Dm644 app/assets/branding/gravecord/app/gravecord.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/gravecord.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

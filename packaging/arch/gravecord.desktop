@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=gravecord
+GenericName=Discord Client
+Comment=Text and voice chat for gamers.
+Exec=gravecord --url -- %u
+Icon=gravecord
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=discord;chat;voice;
+MimeType=x-scheme-handler/discord;
+StartupWMClass=gravecord
+StartupNotify=true

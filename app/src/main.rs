@@ -584,6 +584,8 @@ fn run() -> Result<()> {
                         // come at the monitor's rate, as a focused one's do, not at gpui's 30 Hz for background
                         // windows. It draws nothing while nothing changes either way.
                         inactive_frame_interval: None,
+                        // Wayland matches the window to gravecord.desktop by it, the name dc_hotkey gives the portal.
+                        app_id: Some("gravecord".into()),
                         ..Default::default()
                     },
                     move |window, cx| {
