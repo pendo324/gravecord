@@ -1,5 +1,5 @@
 //! System audio for a screen share: WASAPI process loopback that excludes this process tree, so the call's own sound
-//! is never sent back (no echo). Never the microphone. Adapted from Serein's `screen/audio_windows.rs`
+//! is never sent back (no echo); on Linux, per-application PulseAudio monitors (`audio_linux.rs`). Never the microphone. Adapted from Serein's `screen/audio_windows.rs`
 //! (`crates/discord-voice`, MIT OR Apache-2.0); the epoch gating for encryption transitions is dropped, since this
 //! crate hands chunks to a callback and has no transport.
 //!
@@ -35,6 +35,8 @@ pub(crate) fn sanitize(samples: &mut [f32]) {
 pub struct AudioCapture {
     #[cfg(windows)]
     inner: native::Running,
+    #[cfg(target_os = "linux")]
+    inner: super::audio_linux::Running,
 }
 
 impl AudioCapture {
@@ -59,7 +61,33 @@ impl AudioCapture {
         })
     }
 
-    #[cfg(not(windows))]
+    /// Starts capturing what every application but this one plays, each application's stream on its own (never a
+    /// whole output, which would carry the call).
+    #[cfg(target_os = "linux")]
+    pub fn start(on_chunk: impl FnMut(AudioChunk) + Send + 'static) -> Result<Self> {
+        Ok(Self {
+            inner: super::audio_linux::Running::start(
+                Box::new(on_chunk),
+                super::audio_linux::Target::AllButOwn,
+            )?,
+        })
+    }
+
+    /// Starts capturing only what the process `pid` and its children play.
+    #[cfg(target_os = "linux")]
+    pub fn start_process(
+        pid: u32,
+        on_chunk: impl FnMut(AudioChunk) + Send + 'static,
+    ) -> Result<Self> {
+        Ok(Self {
+            inner: super::audio_linux::Running::start(
+                Box::new(on_chunk),
+                super::audio_linux::Target::Tree(pid),
+            )?,
+        })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn start_process(
         _pid: u32,
         _on_chunk: impl FnMut(AudioChunk) + Send + 'static,
@@ -67,18 +95,18 @@ impl AudioCapture {
         Err(Error::Unsupported("process audio capture"))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn start(_on_chunk: impl FnMut(AudioChunk) + Send + 'static) -> Result<Self> {
         Err(Error::Unsupported("system audio capture"))
     }
 
     /// Whether the capture thread has ended (a failure, since only dropping stops it).
     pub fn finished(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.inner.finished()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             true
         }

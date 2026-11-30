@@ -395,9 +395,9 @@ fn start_capture(
                     )
                 },
             );
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let worker = screen::Worker::start_at(settings, start, video, sound);
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let worker = screen::Worker::start(settings, video, sound);
             worker
                 .map(|worker| {

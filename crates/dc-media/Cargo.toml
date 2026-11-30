@@ -51,6 +51,21 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Screen sharing: the ScreenCast portal over the zbus gpui_linux already links (async-io runtime), and GStreamer's
+# pipewiresrc for the approved stream (`screen/portal.rs`, `screen/capture_linux.rs`).
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+async-io = "2"
+futures-lite = "2"
+futures-util.workspace = true
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+# Per-application screen share audio through the pulse server (`screen/audio_linux.rs`); links the system libpulse.
+libpulse-sys = "1.23"
+# Application icons on the Go Live picker's cards (`screen/enumerate_linux.rs`).
+png = "0.17"
+
 [dev-dependencies]
 # PNG crops of the quality measurement (`src/quality.rs`).
 image = { version = "0.25", default-features = false, features = ["png"] }

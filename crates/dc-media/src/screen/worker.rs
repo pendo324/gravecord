@@ -28,7 +28,11 @@ const IDLE_REPEAT: Duration = Duration::from_millis(500);
 /// A keyframe request on a still desktop re-encodes the last frame after this long.
 const KEYFRAME_WAIT: Duration = Duration::from_millis(100);
 /// Waiting for the capture to start covers the system consent prompt.
+#[cfg(windows)]
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// On Linux it covers the desktop's picker, which the portal keeps open for up to three minutes.
+#[cfg(target_os = "linux")]
+const START_TIMEOUT: Duration = Duration::from_secs(190);
 
 struct State {
     stop: AtomicBool,
