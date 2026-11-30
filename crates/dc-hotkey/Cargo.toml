@@ -21,4 +21,12 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # The X server's screen saver extension answers how long ago the user last gave input (`idle.rs`); already in the tree
 # through gpui_linux.
-x11rb = { version = "0.13", features = ["screensaver"] }
+# XInput 2's raw events carry keybinds on X11 (`linux.rs`).
+x11rb = { version = "0.13", features = ["screensaver", "xinput"] }
+# The GlobalShortcuts desktop portal on Wayland, over the zbus gpui_linux already links, on its async-io runtime.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+async-channel = "2"
+async-io = "2"
+futures-lite = "2"
+anyhow.workspace = true
+tracing.workspace = true

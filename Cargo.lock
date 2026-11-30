@@ -1923,8 +1923,14 @@ dependencies = [
 name = "dc-hotkey"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "tracing",
  "windows-sys 0.61.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]

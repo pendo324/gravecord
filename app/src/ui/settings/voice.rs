@@ -1584,7 +1584,7 @@ impl Root {
             return;
         }
         let shortcut = stored.shortcut.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let hide = stored.hide_mouse_button;
             match &self.ptt_hook {
@@ -1594,7 +1594,8 @@ impl Root {
                 }
                 None => {
                     let updates = self.updates.clone();
-                    match dc_hotkey::start(shortcut, move |held| {
+                    let label = dc_intl::tr("Push to Talk");
+                    match dc_hotkey::start_named("push-to-talk", label, shortcut, move |held| {
                         set_push_to_talk_held(held);
                         let _ = updates.send(crate::net::Update::PushToTalk(held));
                     }) {
@@ -1607,7 +1608,7 @@ impl Root {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = shortcut;
     }
 

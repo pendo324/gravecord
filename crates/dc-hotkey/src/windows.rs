@@ -668,7 +668,11 @@ fn register_raw_mouse(hwnd_target: HWND, enable: bool) -> bool {
     let device = RAWINPUTDEVICE {
         usUsagePage: HID_USAGE_PAGE_GENERIC,
         usUsage: HID_USAGE_GENERIC_MOUSE,
-        dwFlags: if enable { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        dwFlags: if enable {
+            RIDEV_INPUTSINK
+        } else {
+            RIDEV_REMOVE
+        },
         hwndTarget: if enable { hwnd_target } else { ptr::null_mut() },
     };
     // SAFETY: `device` points at one initialized RAWINPUTDEVICE whose `hwndTarget` lives on this thread while enabled.
@@ -877,7 +881,23 @@ pub fn start(
     })
 }
 
+/// [`start`]: Windows binds keys itself, so the name and description the Linux portal shows are not needed.
+pub fn start_named(
+    name: &str,
+    description: &str,
+    shortcut: Vec<Part>,
+    on_change: impl Fn(bool) + Send + Sync + 'static,
+) -> Result<Hook, &'static str> {
+    let _ = (name, description);
+    start(shortcut, on_change)
+}
+
 impl Hook {
+    /// The hook reads the keys itself; no desktop gives the keybind another trigger.
+    pub fn trigger_description(&self) -> Option<String> {
+        None
+    }
+
     /// The keybind changed on the settings page.
     pub fn set_shortcut(&self, shortcut: Vec<Part>) {
         let want_mouse = has_mouse_part(&shortcut);
