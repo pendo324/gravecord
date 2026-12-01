@@ -102,9 +102,16 @@ build() {
   export GRAVECORD_BUILD_COMMIT=$(git rev-parse HEAD)
   export GRAVECORD_BUILD_DIRTY=0
   unset GRAVECORD_CHANNEL GRAVECORD_BUILD_VERSION
+  # Release's thin local LTO runs again over the whole app crate on any change (over two minutes of a rebuild), so it
+  # is off; the crates that process media in real time are each built as one unit instead, which inlines as well.
+  export CARGO_PROFILE_RELEASE_LTO=off
+  local unit realtime=()
+  for unit in dc-media dc-voice dc-clips; do
+    realtime+=(--config "profile.release.package.$unit.codegen-units=1")
+  done
   # makepkg sets SOURCE_DATE_EPOCH to the time of each run; build scripts that watch it would rebuild every crate
   # above them each time. The package's own timestamps still use it.
-  env -u SOURCE_DATE_EPOCH cargo build --frozen --release -p gravecord
+  env -u SOURCE_DATE_EPOCH cargo build --frozen --release -p gravecord "${realtime[@]}"
 }
 
 package() {
