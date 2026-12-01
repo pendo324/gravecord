@@ -20,6 +20,75 @@ pub struct AudioChunk {
     pub samples: Vec<f32>,
 }
 
+/// Which applications a screen share's sound comes from, where the system can tell them apart (Linux). On Windows the
+/// shared window's process decides, and this is not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioSelection {
+    pub mode: AudioMode,
+    /// Applications by executable name (`firefox`, `Discord`), compared without case.
+    pub apps: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioMode {
+    /// Every application but gravecord and those listed.
+    #[default]
+    System,
+    /// Only the applications listed.
+    Only,
+}
+
+impl AudioSelection {
+    /// Whether the application running `binary` is heard.
+    pub fn takes(&self, binary: &str) -> bool {
+        let listed = self.apps.iter().any(|app| app.eq_ignore_ascii_case(binary));
+        match self.mode {
+            AudioMode::System => !listed,
+            AudioMode::Only => listed,
+        }
+    }
+}
+
+static SELECTION: std::sync::Mutex<Option<AudioSelection>> = std::sync::Mutex::new(None);
+
+/// Chooses whose sound screen shares send, including one already running (it follows within half a second).
+pub fn set_audio_selection(selection: AudioSelection) {
+    *SELECTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(selection);
+}
+
+pub(crate) fn audio_selection() -> AudioSelection {
+    SELECTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// An application playing sound now, by the executable a selection names it with.
+#[derive(Clone, Debug)]
+pub struct AudioApplication {
+    pub binary: String,
+    /// Its desktop entry's name, else the name its sound stream gives.
+    pub name: String,
+    /// At most 64x64, RGBA.
+    pub icon: Option<crate::Picture>,
+}
+
+/// Whether this platform tells applications' sound apart, so the sound can be chosen per application.
+pub const CHOOSES_APPLICATIONS: bool = cfg!(target_os = "linux");
+
+/// The applications playing sound, but never gravecord; empty where [`CHOOSES_APPLICATIONS`] is false.
+pub fn audio_applications() -> Vec<AudioApplication> {
+    #[cfg(target_os = "linux")]
+    {
+        super::enumerate::audio_applications()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
 /// Clamps to `[-1, 1]` and turns NaN and infinities into silence.
 pub(crate) fn sanitize(samples: &mut [f32]) {
     for sample in samples {
@@ -61,14 +130,14 @@ impl AudioCapture {
         })
     }
 
-    /// Starts capturing what every application but this one plays, each application's stream on its own (never a
-    /// whole output, which would carry the call).
+    /// Starts capturing what the applications of the [`set_audio_selection`] choice play, never this one, each
+    /// application's stream on its own (never a whole output, which would carry the call).
     #[cfg(target_os = "linux")]
     pub fn start(on_chunk: impl FnMut(AudioChunk) + Send + 'static) -> Result<Self> {
         Ok(Self {
             inner: super::audio_linux::Running::start(
                 Box::new(on_chunk),
-                super::audio_linux::Target::AllButOwn,
+                super::audio_linux::Target::Selected,
             )?,
         })
     }

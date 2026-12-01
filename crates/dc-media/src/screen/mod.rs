@@ -31,7 +31,10 @@ mod worker;
 use crate::convert::{PixelOrder, Raw, downscale_rgba};
 use crate::{Error, Picture, Result};
 
-pub use audio::{AudioCapture, AudioChunk};
+pub use audio::{
+    AudioApplication, AudioCapture, AudioChunk, AudioMode, AudioSelection, CHOOSES_APPLICATIONS,
+    audio_applications, set_audio_selection,
+};
 pub use settings::{
     BITRATE_HIGH, BITRATE_MIN, BITRATE_OVERRIDE_MAX, BITRATE_OVERRIDE_MIN, BITRATE_STANDARD,
     FRAME_RATES, MAX_FPS, MAX_HEIGHT, MAX_WIDTH, Overrides, Resolution, Settings, SourceId,

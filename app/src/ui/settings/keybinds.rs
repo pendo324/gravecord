@@ -116,12 +116,24 @@ const INSTANT_SCREEN_SHARE: &str = "INSTANT_SCREEN_SHARE";
 
 /// The label an action's row shows, `Keybind` for one this build does not list.
 fn action_label(action: &str) -> &'static str {
+    match action {
+        SOUNDBOARD_HOLD => return dc_intl::tr("Open Soundboard (Hold)"),
+        SOUNDBOARD_TOGGLE => return dc_intl::tr("Open Soundboard"),
+        _ => {}
+    }
     ACTIONS
         .iter()
         .copied()
         .chain(plugin_action())
         .find(|(id, ..)| *id == action)
         .map_or("Keybind", |(_, label, _)| dc_intl::tr(label))
+}
+
+/// Whether a keybind is bound system-wide here. Linux has no overlay, so its keybinds would only take keys from other
+/// apps (the desktop's portal grabs what it binds).
+fn bound_system_wide(keybind: &Keybind) -> bool {
+    !(cfg!(target_os = "linux")
+        && (keybind.action == OVERLAY_LOCK || keybind.action == OVERLAY_CHAT))
 }
 
 fn plugin_action() -> Option<(&'static str, &'static str, &'static str)> {
@@ -457,7 +469,7 @@ impl Root {
         } else {
             load()
                 .into_iter()
-                .filter(registered)
+                .filter(|keybind| registered(keybind) && bound_system_wide(keybind))
                 .map(|keybind| (keybind.id, keybind.action, keybind.shortcut))
                 .collect()
         };

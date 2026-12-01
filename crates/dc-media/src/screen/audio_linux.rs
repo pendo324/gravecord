@@ -6,7 +6,7 @@
 //! (`crates/discord-voice`, MIT OR Apache-2.0), without its encryption epochs and with the process-tree target.
 #![allow(unsafe_code)] // The PulseAudio C boundary, owned by one worker thread; no callback outlives its owner.
 
-use super::audio::{AudioChunk, MAX_AUDIO_SAMPLES};
+use super::audio::{AudioChunk, AudioSelection, MAX_AUDIO_SAMPLES};
 use libpulse_sys as pulse;
 use std::{
     cell::Cell,
@@ -41,6 +41,8 @@ pub(super) enum Target {
     AllButOwn,
     /// One process and its children (a browser plays from a child process).
     Tree(u32),
+    /// The applications of the current [`super::audio::audio_selection`], read again at each listing.
+    Selected,
 }
 
 /// The capture thread; dropping it stops and joins it.
@@ -124,6 +126,7 @@ impl Own {
 fn allowed(
     own: &Own,
     target: Target,
+    selection: &AudioSelection,
     pid: Option<&str>,
     binary: Option<&str>,
     parent: impl Fn(u32) -> Option<u32>,
@@ -140,6 +143,7 @@ fn allowed(
     match target {
         Target::AllButOwn => Some(pid),
         Target::Tree(root) => (pid == root || descends(pid, root, &parent)).then_some(pid),
+        Target::Selected => selection.takes(binary).then_some(pid),
     }
 }
 
@@ -195,7 +199,12 @@ fn property<'a>(info: &'a pulse::pa_sink_input_info, key: &CStr) -> Option<&'a s
     }
 }
 
-fn input(info: &pulse::pa_sink_input_info, own: &Own, target: Target) -> Option<Input> {
+fn input(
+    info: &pulse::pa_sink_input_info,
+    own: &Own,
+    target: Target,
+    selection: &AudioSelection,
+) -> Option<Input> {
     if info.index == pulse::PA_INVALID_INDEX
         || info.sink == pulse::PA_INVALID_INDEX
         || info.client == pulse::PA_INVALID_INDEX
@@ -205,6 +214,7 @@ fn input(info: &pulse::pa_sink_input_info, own: &Own, target: Target) -> Option<
     let pid = allowed(
         own,
         target,
+        selection,
         property(info, c"application.process.id"),
         property(info, c"application.process.binary"),
         proc_parent,
@@ -221,6 +231,7 @@ fn input(info: &pulse::pa_sink_input_info, own: &Own, target: Target) -> Option<
 struct Listing {
     own: Own,
     target: Target,
+    selection: AudioSelection,
     inputs: Vec<Input>,
     monitors: Vec<(u32, CString)>,
     seen_inputs: usize,
@@ -242,6 +253,7 @@ impl Enumeration {
         let mut listing = Box::new(Listing {
             own: own.clone(),
             target,
+            selection: super::audio::audio_selection(),
             inputs: Vec::with_capacity(MAX_INPUTS),
             monitors: Vec::with_capacity(MAX_INPUTS),
             seen_inputs: 0,
@@ -338,8 +350,12 @@ extern "C" fn listed_input(
         return;
     }
     // SAFETY: Pulse keeps info valid for this callback.
-    if let Some(input) = input(unsafe { &*info }, &result.own, result.target)
-        && result.inputs.len() < MAX_INPUTS
+    if let Some(input) = input(
+        unsafe { &*info },
+        &result.own,
+        result.target,
+        &result.selection,
+    ) && result.inputs.len() < MAX_INPUTS
     {
         result.inputs.push(input);
     }
@@ -781,6 +797,8 @@ fn run(
 pub(super) struct Application {
     /// The top process of the application (a browser's main process, not the child that plays).
     pub pid: u32,
+    /// The executable its stream names, which an [`AudioSelection`] lists.
+    pub binary: String,
     pub name: String,
     /// The freedesktop icon name its stream gives, if any.
     pub icon: Option<String>,
@@ -867,9 +885,13 @@ extern "C" fn listed_application(
     }
     // SAFETY: Pulse keeps info valid for this callback.
     let info = unsafe { &*info };
+    let Some(binary) = property(info, c"application.process.binary").map(str::to_owned) else {
+        return;
+    };
     let Some(pid) = allowed(
         &roster.own,
         Target::AllButOwn,
+        &AudioSelection::default(),
         property(info, c"application.process.id"),
         property(info, c"application.process.binary"),
         proc_parent,
@@ -884,11 +906,17 @@ extern "C" fn listed_application(
     let Some(name) = name else {
         return;
     };
-    if roster.found.iter().any(|known| known.pid == pid) || roster.found.len() >= MAX_INPUTS {
+    if roster
+        .found
+        .iter()
+        .any(|known| known.pid == pid || known.binary.eq_ignore_ascii_case(&binary))
+        || roster.found.len() >= MAX_INPUTS
+    {
         return;
     }
     roster.found.push(Application {
         pid,
+        binary,
         name,
         icon: property(info, c"application.icon_name")
             .filter(|icon| !icon.is_empty() && !icon.contains('/'))
@@ -947,45 +975,160 @@ mod tests {
     fn a_screen_takes_every_application_but_this_one_and_its_children() {
         let all = Target::AllButOwn;
         assert_eq!(
-            allowed(&own(), all, Some("100"), Some("firefox"), parent),
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                Some("100"),
+                Some("firefox"),
+                parent
+            ),
             Some(100)
         );
         assert_eq!(
-            allowed(&own(), all, Some("42"), Some("anything"), parent),
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                Some("42"),
+                Some("anything"),
+                parent
+            ),
             None
         );
         assert_eq!(
-            allowed(&own(), all, Some("43"), Some("helper"), parent),
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                Some("43"),
+                Some("helper"),
+                parent
+            ),
             None
         );
         assert_eq!(
-            allowed(&own(), all, Some("7"), Some("Gravecord"), parent),
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                Some("7"),
+                Some("Gravecord"),
+                parent
+            ),
             None,
             "by name, for Flatpak"
         );
         assert_eq!(
-            allowed(&own(), all, None, Some("firefox"), parent),
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                None,
+                Some("firefox"),
+                parent
+            ),
             None,
             "unidentified"
         );
-        assert_eq!(allowed(&own(), all, Some("1"), Some("init"), parent), None);
-        assert_eq!(allowed(&own(), all, Some("100"), None, parent), None);
+        assert_eq!(
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                Some("1"),
+                Some("init"),
+                parent
+            ),
+            None
+        );
+        assert_eq!(
+            allowed(
+                &own(),
+                all,
+                &AudioSelection::default(),
+                Some("100"),
+                None,
+                parent
+            ),
+            None
+        );
     }
 
     #[test]
     fn an_application_share_takes_only_its_process_tree() {
         let tree = Target::Tree(100);
         assert_eq!(
-            allowed(&own(), tree, Some("100"), Some("chrome"), parent),
+            allowed(
+                &own(),
+                tree,
+                &AudioSelection::default(),
+                Some("100"),
+                Some("chrome"),
+                parent
+            ),
             Some(100)
         );
         assert_eq!(
-            allowed(&own(), tree, Some("102"), Some("chrome"), parent),
+            allowed(
+                &own(),
+                tree,
+                &AudioSelection::default(),
+                Some("102"),
+                Some("chrome"),
+                parent
+            ),
             Some(102)
         );
         assert_eq!(
-            allowed(&own(), tree, Some("200"), Some("mpv"), parent),
+            allowed(
+                &own(),
+                tree,
+                &AudioSelection::default(),
+                Some("200"),
+                Some("mpv"),
+                parent
+            ),
             None
+        );
+    }
+
+    #[test]
+    fn a_selection_excludes_or_includes_applications_by_executable() {
+        use super::super::audio::AudioMode;
+        let exclude = AudioSelection {
+            mode: AudioMode::System,
+            apps: vec!["Firefox".to_owned()],
+        };
+        let only = AudioSelection {
+            mode: AudioMode::Only,
+            apps: vec!["mpv".to_owned()],
+        };
+        let take = |selection: &AudioSelection, binary| {
+            allowed(
+                &own(),
+                Target::Selected,
+                selection,
+                Some("100"),
+                Some(binary),
+                parent,
+            )
+        };
+        assert_eq!(take(&exclude, "firefox"), None);
+        assert_eq!(take(&exclude, "mpv"), Some(100));
+        assert_eq!(take(&only, "mpv"), Some(100));
+        assert_eq!(take(&only, "firefox"), None);
+        assert_eq!(
+            allowed(
+                &own(),
+                Target::Selected,
+                &only,
+                Some("42"),
+                Some("mpv"),
+                parent
+            ),
+            None,
+            "never gravecord, whatever is chosen"
         );
     }
 

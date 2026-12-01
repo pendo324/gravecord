@@ -1,17 +1,18 @@
 //! What the Go Live picker lists on Linux. No desktop lets an app list or picture other apps' windows (Wayland forbids
-//! it; the ScreenCast portal does the choosing), so the desktop's own picker opens when the share starts: a window from
-//! the Applications tab, a screen from the Screen tab. The Applications tab lists the applications playing sound, by
-//! name and icon: picking one shares its sound only, as a shared window's process does on Windows, and the desktop
-//! asks which of its windows to show. A last card shares a window with the sound of everything but gravecord.
+//! it; the ScreenCast portal does the choosing), so the picker offers what the official Linux client does: share the
+//! entire screen, or share a window, and the desktop's own picker opens when the share starts. Sound is chosen per
+//! application instead ([`audio_applications`], [`super::AudioSelection`]).
 
-use super::audio_linux::{self, Application};
+use super::audio::AudioApplication;
+use super::audio_linux;
 use super::{Source, SourceId};
 use crate::Picture;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-/// The card on the Applications tab: the portal is asked for a window.
+/// The "Share a window" card: the portal is asked for a window.
 pub(crate) const PORTAL_WINDOW: u64 = 1;
-/// The card on the Screen tab: the portal is asked for a screen.
+/// The "Share entire screen" card: the portal is asked for a screen.
 pub(crate) const PORTAL_SCREEN: u64 = 1;
 
 /// Used when no connected display reports a mode.
@@ -21,36 +22,146 @@ const FALLBACK_SIZE: (u32, u32) = (1920, 1080);
 /// the encoder's picture is fitted to it, and a smaller window is letterboxed into it, never cut.
 pub(crate) fn sources() -> Vec<Source> {
     let (width, height) = largest_display().unwrap_or(FALLBACK_SIZE);
-    let mut sources: Vec<Source> = audio_linux::applications()
-        .into_iter()
-        .map(|application| Source {
-            id: SourceId::Window(u64::from(application.pid)),
-            icon: icon(&application),
-            name: application.name,
-            width,
-            height,
-            refresh_hz: 0,
-        })
-        .collect();
-    sources.extend([
-        Source {
-            id: SourceId::Window(PORTAL_WINDOW),
-            name: "Choose a window".to_owned(),
-            width,
-            height,
-            refresh_hz: 0,
-            icon: None,
-        },
+    vec![
         Source {
             id: SourceId::Display(PORTAL_SCREEN),
-            name: "Entire screen".to_owned(),
+            name: "Share entire screen".to_owned(),
             width,
             height,
             refresh_hz: 0,
             icon: None,
         },
-    ]);
-    sources
+        Source {
+            id: SourceId::Window(PORTAL_WINDOW),
+            name: "Share a window".to_owned(),
+            width,
+            height,
+            refresh_hz: 0,
+            icon: None,
+        },
+    ]
+}
+
+/// The applications playing sound, each by its executable, under its desktop entry's name and icon when one matches.
+pub(crate) fn audio_applications() -> Vec<AudioApplication> {
+    let mut found: Vec<AudioApplication> = audio_linux::applications()
+        .into_iter()
+        .map(|application| {
+            let entry = desktop_entry(&application.binary);
+            let name = entry
+                .and_then(|entry| entry.name.clone())
+                .unwrap_or(application.name);
+            let icons = entry
+                .and_then(|entry| entry.icon.clone())
+                .into_iter()
+                .chain(application.icon)
+                .chain([application.binary.to_lowercase()]);
+            AudioApplication {
+                icon: icons
+                    .flat_map(|icon| icon_paths(&icon))
+                    .find_map(|path| decode_png(&path)),
+                binary: application.binary,
+                name,
+            }
+        })
+        .collect();
+    found.sort_by_key(|application| application.name.to_lowercase());
+    found
+}
+
+/// What a desktop entry says of its application.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DesktopEntry {
+    /// Lowercase names the executable may run under: the command's file name, the window class and the entry's own.
+    keys: Vec<String>,
+    name: Option<String>,
+    icon: Option<String>,
+}
+
+fn desktop_entry(binary: &str) -> Option<&'static DesktopEntry> {
+    static ENTRIES: OnceLock<Vec<DesktopEntry>> = OnceLock::new();
+    let binary = binary.to_lowercase();
+    ENTRIES
+        .get_or_init(desktop_entries)
+        .iter()
+        .find(|entry| entry.keys.contains(&binary))
+}
+
+fn desktop_entries() -> Vec<DesktopEntry> {
+    let mut dirs = vec![
+        PathBuf::from("/usr/share/applications"),
+        PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = Path::new(&home);
+        dirs.insert(0, home.join(".local/share/applications"));
+        dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
+    }
+    let mut entries = Vec::new();
+    for dir in dirs {
+        let Ok(files) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for file in files.flatten().take(2048) {
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "desktop") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            if let Some(entry) = parse_desktop_entry(&text, stem) {
+                entries.push(entry);
+            }
+        }
+    }
+    entries
+}
+
+/// The `[Desktop Entry]` group's Name, Icon, Exec and StartupWMClass.
+fn parse_desktop_entry(text: &str, stem: &str) -> Option<DesktopEntry> {
+    let mut entry = DesktopEntry::default();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| inside) else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Name" => entry.name = Some(value.to_owned()),
+            "Icon" if !value.contains('/') => entry.icon = Some(value.to_owned()),
+            "StartupWMClass" => entry.keys.push(value.to_lowercase()),
+            "Exec" => {
+                // The program, past an `env VAR=value` prefix.
+                let program = value
+                    .split_whitespace()
+                    .find(|word| *word != "env" && !word.contains('='))?;
+                let program = program.trim_matches('"');
+                if let Some(name) = Path::new(program).file_name().and_then(|n| n.to_str()) {
+                    entry.keys.push(name.to_lowercase());
+                }
+            }
+            "NoDisplay" | "Hidden" if value == "true" => return None,
+            _ => {}
+        }
+    }
+    entry.name.as_ref()?;
+    entry.keys.push(stem.to_lowercase());
+    if let Some(last) = stem.rsplit('.').next() {
+        // Reverse-DNS entries (`org.mozilla.firefox`) name the program last.
+        entry.keys.push(last.to_lowercase());
+    }
+    Some(entry)
 }
 
 /// The largest preferred mode among connected displays, from the kernel's DRM connectors (readable without asking the
@@ -79,26 +190,14 @@ fn parse_mode(line: &str) -> Option<(u32, u32)> {
 }
 
 /// The process behind a window card, for its sound; the portal never says which app it shared.
-/// The application card's process; the generic window card has none.
+/// The process behind a window card, for its sound: the portal never says which app it shared, so none.
 pub(crate) fn window_pid(handle: u64) -> Option<u32> {
-    u32::try_from(handle).ok().filter(|&pid| pid > 1)
+    let _ = handle;
+    None
 }
 
 /// The largest icon a card shows.
 const ICON_SIZE: u32 = 64;
-
-/// The application's icon from the icon themes (hicolor and Flatpak's exports), by the name its stream gives or else
-/// its own name, at most 64x64.
-fn icon(application: &Application) -> Option<Picture> {
-    let names = application
-        .icon
-        .iter()
-        .cloned()
-        .chain([application.name.to_lowercase().replace(' ', "-")]);
-    names
-        .flat_map(|name| icon_paths(&name))
-        .find_map(|path| decode_png(&path))
-}
 
 fn icon_paths(name: &str) -> Vec<PathBuf> {
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
@@ -209,6 +308,29 @@ mod tests {
         assert_eq!(parse_mode("1920x1080i\n"), Some((1920, 1080)));
         assert_eq!(parse_mode("garbage"), None);
         assert_eq!(parse_mode("0x0"), None);
+    }
+
+    #[test]
+    fn desktop_entries_name_their_program_and_skip_hidden_ones() {
+        let entry = parse_desktop_entry(
+            "[Desktop Entry]\nName=Discord\nExec=env FOO=1 /usr/bin/discord --flag\nIcon=discord\n\
+             StartupWMClass=discord\n[Desktop Action New]\nName=Other\n",
+            "discord",
+        )
+        .unwrap();
+        assert_eq!(entry.name.as_deref(), Some("Discord"));
+        assert_eq!(entry.icon.as_deref(), Some("discord"));
+        assert!(entry.keys.contains(&"discord".to_owned()));
+        let flatpak = parse_desktop_entry(
+            "[Desktop Entry]\nName=Firefox\nExec=/usr/bin/flatpak run org.mozilla.firefox\n",
+            "org.mozilla.firefox",
+        )
+        .unwrap();
+        assert!(flatpak.keys.contains(&"firefox".to_owned()));
+        assert_eq!(
+            parse_desktop_entry("[Desktop Entry]\nName=X\nNoDisplay=true\n", "x"),
+            None
+        );
     }
 
     #[test]
