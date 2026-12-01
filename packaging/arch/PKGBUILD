@@ -102,7 +102,9 @@ build() {
   export GRAVECORD_BUILD_COMMIT=$(git rev-parse HEAD)
   export GRAVECORD_BUILD_DIRTY=0
   unset GRAVECORD_CHANNEL GRAVECORD_BUILD_VERSION
-  cargo build --frozen --release -p gravecord
+  # makepkg sets SOURCE_DATE_EPOCH to the time of each run; build scripts that watch it would rebuild every crate
+  # above them each time. The package's own timestamps still use it.
+  env -u SOURCE_DATE_EPOCH cargo build --frozen --release -p gravecord
 }
 
 package() {
