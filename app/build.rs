@@ -45,8 +45,9 @@ fn main() {
     }
 }
 
-/// The commit this build comes from and whether the tree had changes, as `GRAVECORD_COMMIT` (the full hash, or
-/// `unknown` outside a git checkout) and `GRAVECORD_DIRTY` (`1` or `0`). `cargo xtask package` sets both through
+/// The commit this build comes from and whether the tree had changes, as `commit.txt` (the full hash, or `unknown`
+/// outside a git checkout) and `dirty.txt` (`1` or `0`) in `OUT_DIR`. Files rather than `rustc-env`: a changed
+/// environment variable throws away the crate's whole incremental build, a changed file only what reads it. `cargo xtask package` sets both through
 /// `GRAVECORD_BUILD_COMMIT` and `GRAVECORD_BUILD_DIRTY` after its own checks; any other build asks git.
 fn provenance() {
     println!("cargo:rerun-if-env-changed=GRAVECORD_BUILD_COMMIT");
@@ -58,8 +59,16 @@ fn provenance() {
         ),
         _ => from_git(),
     };
-    println!("cargo:rustc-env=GRAVECORD_COMMIT={commit}");
-    println!("cargo:rustc-env=GRAVECORD_DIRTY={}", u8::from(dirty));
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    write_if_changed(&out.join("commit.txt"), &commit);
+    write_if_changed(&out.join("dirty.txt"), if dirty { "1" } else { "0" });
+}
+
+/// Leaves an unchanged file alone, so its timestamp asks for no rebuild.
+fn write_if_changed(path: &std::path::Path, text: &str) {
+    if std::fs::read_to_string(path).ok().as_deref() != Some(text) {
+        std::fs::write(path, text).unwrap();
+    }
 }
 
 fn git(args: &[&str]) -> Option<String> {

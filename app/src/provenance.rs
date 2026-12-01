@@ -6,11 +6,11 @@
 //! yourself can show that a file matches it.
 
 /// The full commit hash, or `unknown` outside a git checkout.
-pub const COMMIT: &str = env!("GRAVECORD_COMMIT");
+pub const COMMIT: &str = include_str!(concat!(env!("OUT_DIR"), "/commit.txt"));
 
 /// Whether the build's tree differed from [`COMMIT`] (or was packaged with `--allow-dirty`).
 pub fn dirty() -> bool {
-    env!("GRAVECORD_DIRTY") == "1"
+    include_str!(concat!(env!("OUT_DIR"), "/dirty.txt")) == "1"
 }
 
 /// The short form shown to people: the first seven characters, with `-dirty` after them when [`dirty`].
