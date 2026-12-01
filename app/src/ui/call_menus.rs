@@ -107,6 +107,8 @@ pub(super) enum Run {
     StopWatching(Id),
     StopStreaming,
     ChangeStream,
+    /// Whose sound the stream sends (not in the pinned client): the Stream Audio modal.
+    StreamAudio,
     StreamMute(Id),
     ShareAudio,
     /// Stream Quality: a resolution or a frame rate (module 600125).
@@ -903,6 +905,13 @@ pub(super) fn stream_tile_items(facts: &StreamFacts) -> Vec<Item> {
                 )
                 .check(on),
             ));
+            if dc_media::screen::CHOOSES_APPLICATIONS {
+                out.push(Item::Line(Line::new(
+                    "stream-settings-audio-apps",
+                    dc_intl::tr("Stream Audio Settings"),
+                    Run::StreamAudio,
+                )));
+            }
         }
         out
     } else if facts.active && facts.stage {
@@ -1426,6 +1435,7 @@ impl Root {
             Run::StopWatching(owner) => self.unwatch_stream_of(owner, cx),
             Run::StopStreaming => self.stream_stop(cx),
             Run::ChangeStream => self.open_go_live(cx),
+            Run::StreamAudio => self.open_stream_audio(cx),
             Run::StreamMute(owner) => {
                 super::stream_volume::set_muted(owner, !super::stream_volume::muted(owner));
                 self.apply_stream_volume(owner);
@@ -2561,12 +2571,20 @@ mod tests {
             pause_preview: true,
             ..StreamFacts::default()
         };
+        // Where the sound is chosen per application, its settings follow Share Stream Audio.
+        let settings = if dc_media::screen::CHOOSES_APPLICATIONS {
+            " Stream Audio Settings;"
+        } else {
+            ""
+        };
         assert_eq!(
             describe(&stream_tile_items(&facts)),
-            "Stop Streaming; Change Stream; Stream Quality > {#Frame Rate; 15 FPS ( ); 30 FPS (o); \
-             60 FPS ( ); #Resolution; 480p ( ); 720p (o); 1080p ( ); 1440p ( ); Source ( )}; \
-             Share Stream Audio [x]; | ~Pop Out Stream; | More Options > {Show My Screen Share [x]; \
-             Pause Preview When Discord Isn\u{2019}t Focused [x]; Report Problem}"
+            format!(
+                "Stop Streaming; Change Stream; Stream Quality > {{#Frame Rate; 15 FPS ( ); 30 FPS (o); \
+                 60 FPS ( ); #Resolution; 480p ( ); 720p (o); 1080p ( ); 1440p ( ); Source ( )}}; \
+                 Share Stream Audio [x];{settings} | ~Pop Out Stream; | More Options > {{Show My Screen Share [x]; \
+                 Pause Preview When Discord Isn\u{2019}t Focused [x]; Report Problem}}"
+            )
         );
     }
 

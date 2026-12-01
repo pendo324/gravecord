@@ -1254,6 +1254,8 @@ impl Root {
         for key in own {
             self.stream_stop_key(key, cx);
         }
+        // What the desktop's picker gave ends with the stream, and the desktop stops showing it as shared.
+        dc_media::screen::forget_pick();
         // `stopStream` (`D` of module 401843) closes the stream with `canShowFeedback` (module 220162, STREAM_CLOSE).
         if stopped {
             self.possibly_show_feedback(super::feedback::Kind::Stream { streamer: true }, cx);

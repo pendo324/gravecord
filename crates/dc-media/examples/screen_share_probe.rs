@@ -9,15 +9,23 @@ use std::time::Duration;
 fn main() {
     let window = std::env::args().any(|arg| arg == "window");
     let sources = screen::sources().expect("sources");
-    let source = sources
+    let mut source = sources
         .iter()
         .find(|source| matches!(source.id, SourceId::Window(_)) == window)
-        .expect("a card of that kind");
+        .expect("a card of that kind")
+        .clone();
+    if screen::DESKTOP_PICKS {
+        // As the picker does: the desktop chooses first, then a preview, then the share reads the same choice.
+        source.id =
+            screen::pick(window, &std::sync::atomic::AtomicBool::new(false)).expect("picked");
+        let preview = screen::thumbnail(&source.id, 447, 251).expect("preview");
+        println!("preview {}x{}", preview.width, preview.height);
+    }
     println!(
         "source: {} ({}x{})",
         source.name, source.width, source.height
     );
-    let settings = Settings::new(source, Resolution::P720, 30, true, false).expect("settings");
+    let settings = Settings::new(&source, Resolution::P720, 30, true, false).expect("settings");
     let (bytes, keyframes) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let (b, k) = (bytes.clone(), keyframes.clone());
     let worker = screen::Worker::start(

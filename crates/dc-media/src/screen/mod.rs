@@ -98,9 +98,42 @@ pub fn thumbnail(source: &SourceId, max_width: u32, max_height: u32) -> Result<P
     worker::thumbnail(*source, max_width, max_height)
 }
 
-#[cfg(not(windows))]
+/// On Linux only a source the desktop's picker already chose ([`pick`]) has a picture; the cards have none.
+#[cfg(target_os = "linux")]
+pub fn thumbnail(source: &SourceId, max_width: u32, max_height: u32) -> Result<Picture> {
+    if max_width == 0 || max_height == 0 {
+        return Err(Error::invalid("thumbnail size must be nonzero"));
+    }
+    if !capture::is_picked(*source) {
+        return Err(Error::Unsupported("screen thumbnails before a pick"));
+    }
+    worker::thumbnail(*source, max_width, max_height)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn thumbnail(_source: &SourceId, _max_width: u32, _max_height: u32) -> Result<Picture> {
     Err(Error::Unsupported("screen thumbnails"))
+}
+
+/// Whether the desktop's own picker chooses what is shared ([`pick`]), rather than a list this app makes.
+pub const DESKTOP_PICKS: bool = cfg!(target_os = "linux");
+
+/// Opens the desktop's picker for a window (or a screen) and keeps what the user chose, for [`thumbnail`] and a
+/// share's [`Settings`]; returns the source that names it. Blocks until the user answers; `cancel` closes it.
+#[cfg(target_os = "linux")]
+pub fn pick(window: bool, cancel: &std::sync::atomic::AtomicBool) -> Result<SourceId> {
+    capture::pick(window, cancel)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn pick(_window: bool, _cancel: &std::sync::atomic::AtomicBool) -> Result<SourceId> {
+    Err(Error::Unsupported("the desktop's screen picker"))
+}
+
+/// Lets go of the last [`pick`]: the desktop's sharing ends once no share reads it.
+pub fn forget_pick() {
+    #[cfg(target_os = "linux")]
+    capture::forget_pick();
 }
 
 /// Cuts a tight BGRA capture down to a thumbnail.

@@ -13,7 +13,7 @@ use gstreamer_video::{self as video, VideoFrameExt as _};
 use std::os::fd::AsRawFd as _;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -55,10 +55,64 @@ pub(crate) fn stale_step(since_fresh: Duration, taken: u32) -> Option<Stale> {
     })
 }
 
+/// Ids at or above this name a source the desktop's picker already chose ([`pick`]); below it, a picker card.
+const PICKED: u64 = 1 << 40;
+
+/// The latest pick: its id and its portal session. Kept until another pick or [`forget_pick`], so the preview, the
+/// stream and a restart of it (a quality change) all read the same choice without asking again. A running capture
+/// holds the session too, so forgetting it ends the session only once nothing reads it.
+static PICK: Mutex<Option<(SourceId, Arc<Mutex<Portal>>)>> = Mutex::new(None);
+
+/// Shows the desktop's picker for a window, or for a screen, and keeps what was chosen; returns its id. Blocks until
+/// the user answers; `cancel` closes a picker still open.
+pub(crate) fn pick(window: bool, cancel: &AtomicBool) -> Result<SourceId> {
+    static NEXT: AtomicU64 = AtomicU64::new(PICKED);
+    let types = if window {
+        portal::WINDOW
+    } else {
+        portal::MONITOR
+    };
+    // The cursor is drawn into the picture when the portal can; a share without it is not offered.
+    let portal = zbus::block_on(Portal::open(types, true, cancel)).map_err(portal_error)?;
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = if window {
+        SourceId::Window(number)
+    } else {
+        SourceId::Display(number)
+    };
+    *PICK.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Arc::new(Mutex::new(portal))));
+    Ok(id)
+}
+
+/// Lets go of the latest pick; its session ends once no capture reads it.
+pub(crate) fn forget_pick() {
+    PICK.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+pub(crate) fn is_picked(source: SourceId) -> bool {
+    picked(source).is_some()
+}
+
+fn picked(source: SourceId) -> Option<Arc<Mutex<Portal>>> {
+    PICK.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(id, _)| *id == source)
+        .map(|(_, portal)| portal.clone())
+}
+
+fn portal_error(error: &'static str) -> Error {
+    if error == portal::CANCELLED {
+        Error::failed(error)
+    } else {
+        Error::unavailable(error)
+    }
+}
+
 pub(crate) struct Capture {
     pipeline: gst::Pipeline,
     failed: Arc<AtomicBool>,
-    portal: Mutex<Portal>,
+    portal: Arc<Mutex<Portal>>,
     /// The PipeWire connection `pipewiresrc` reads; closed after the pipeline stops.
     _remote: zbus::zvariant::OwnedFd,
 }
@@ -82,29 +136,28 @@ impl Capture {
             SourceId::Window(_) => portal::WINDOW,
             SourceId::Display(_) => portal::MONITOR,
         };
-        let (portal, remote) = zbus::block_on(async {
-            let portal = Portal::open(types, cursor, cancel).await?;
-            let remote = portal.open_remote(cancel).await?;
-            Ok::<_, &'static str>((portal, remote))
-        })
-        .map_err(|error| {
-            if error == portal::CANCELLED {
-                Error::failed(error)
-            } else {
-                Error::unavailable(error)
+        let portal = match source {
+            SourceId::Window(number) | SourceId::Display(number) if number >= PICKED => {
+                picked(source).ok_or(Error::unavailable("The chosen window or screen is gone"))?
             }
-        })?;
+            _ => Arc::new(Mutex::new(
+                zbus::block_on(Portal::open(types, cursor, cancel)).map_err(portal_error)?,
+            )),
+        };
+        // Each pipeline reads through a PipeWire connection of its own, within the same approved session.
+        let (remote, node_id, pipewire_serial) = {
+            let portal = portal.lock().unwrap_or_else(|e| e.into_inner());
+            let remote = zbus::block_on(portal.open_remote(cancel)).map_err(portal_error)?;
+            (remote, portal.node_id, portal.pipewire_serial)
+        };
 
         let pipewire = gst::ElementFactory::make("pipewiresrc")
             .build()
             .map_err(|_| Error::unavailable(UNAVAILABLE))?;
         pipewire.set_property("fd", remote.as_raw_fd());
-        match portal
-            .pipewire_serial
-            .filter(|_| pipewire.find_property("target-object").is_some())
-        {
+        match pipewire_serial.filter(|_| pipewire.find_property("target-object").is_some()) {
             Some(serial) => pipewire.set_property("target-object", serial.to_string()),
-            None => pipewire.set_property("path", portal.node_id.to_string()),
+            None => pipewire.set_property("path", node_id.to_string()),
         }
         pipewire.set_property("do-timestamp", true);
         // A still desktop delivers nothing; one repeat a second keeps the stale check quiet.
@@ -177,7 +230,7 @@ impl Capture {
         Ok(Self {
             pipeline,
             failed,
-            portal: Mutex::new(portal),
+            portal,
             _remote: remote,
         })
     }
