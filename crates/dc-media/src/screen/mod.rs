@@ -33,7 +33,7 @@ use crate::{Error, Picture, Result};
 
 pub use audio::{
     AudioApplication, AudioCapture, AudioChunk, AudioMode, AudioSelection, CHOOSES_APPLICATIONS,
-    audio_applications, set_audio_selection,
+    audio_applications, describe_application, set_audio_selection,
 };
 pub use settings::{
     BITRATE_HIGH, BITRATE_MIN, BITRATE_OVERRIDE_MAX, BITRATE_OVERRIDE_MIN, BITRATE_STANDARD,

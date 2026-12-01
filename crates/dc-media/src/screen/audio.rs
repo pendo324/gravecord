@@ -89,6 +89,22 @@ pub fn audio_applications() -> Vec<AudioApplication> {
     }
 }
 
+/// An application that is not playing now, by executable: its desktop entry's name and icon, or `name` without one.
+pub fn describe_application(binary: &str, name: &str) -> AudioApplication {
+    #[cfg(target_os = "linux")]
+    {
+        super::enumerate::describe(binary.to_owned(), name.to_owned(), None)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        AudioApplication {
+            binary: binary.to_owned(),
+            name: name.to_owned(),
+            icon: None,
+        }
+    }
+}
+
 /// Clamps to `[-1, 1]` and turns NaN and infinities into silence.
 pub(crate) fn sanitize(samples: &mut [f32]) {
     for sample in samples {

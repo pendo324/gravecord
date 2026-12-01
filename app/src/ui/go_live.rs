@@ -754,55 +754,152 @@ fn save_audio(selection: &screen::AudioSelection) {
     screen::set_audio_selection(selection.clone());
 }
 
-/// The applications the sound menu lists: those playing now, then the chosen ones that are not, by executable.
-fn audio_rows(playing: &[AudioApp], chosen: &[String]) -> Vec<AudioApp> {
-    let mut rows = playing.to_vec();
-    for binary in chosen {
+/// Where the applications heard before are kept, newest first, so they can be set before they play again.
+const AUDIO_SEEN_KEY: &str = "GravecordStreamAudioSeen";
+/// How many applications heard before are remembered.
+const AUDIO_SEEN_MAX: usize = 24;
+
+/// One application the Stream Audio panel lists.
+#[derive(Clone)]
+struct AudioApp {
+    binary: String,
+    name: String,
+    icon: Option<Arc<RenderImage>>,
+    /// Playing now, rather than heard before or only chosen.
+    playing: bool,
+}
+
+/// The applications heard before, as executable and name, newest first.
+fn load_seen() -> Vec<(String, String)> {
+    crate::storage::get(AUDIO_SEEN_KEY)
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|app| {
+            Some((
+                app["binary"].as_str()?.to_owned(),
+                app["name"].as_str()?.to_owned(),
+            ))
+        })
+        .take(AUDIO_SEEN_MAX)
+        .collect()
+}
+
+/// `seen` with the applications playing now moved to its front; `None` when nothing changed.
+fn remember(
+    seen: &[(String, String)],
+    playing: &[(String, String)],
+) -> Option<Vec<(String, String)>> {
+    let mut next: Vec<(String, String)> = playing.to_vec();
+    for app in seen {
+        if !next
+            .iter()
+            .any(|(binary, _)| binary.eq_ignore_ascii_case(&app.0))
+        {
+            next.push(app.clone());
+        }
+    }
+    next.truncate(AUDIO_SEEN_MAX);
+    // Only a new application, or a name that changed, is worth a write; the order of those playing is not.
+    let known =
+        |list: &[(String, String)], app: &(String, String)| list.iter().any(|other| other == app);
+    let changed = next.len() != seen.len() || next.iter().any(|app| !known(seen, app));
+    changed.then_some(next)
+}
+
+/// What the panel lists: the applications playing now, then those heard before or chosen that are not.
+fn audio_rows(
+    playing: &[(String, String)],
+    seen: &[(String, String)],
+    chosen: &[String],
+) -> Vec<(String, String, bool)> {
+    let mut rows: Vec<(String, String, bool)> = playing
+        .iter()
+        .map(|(binary, name)| (binary.clone(), name.clone(), true))
+        .collect();
+    let others = seen
+        .iter()
+        .cloned()
+        .chain(chosen.iter().map(|binary| (binary.clone(), binary.clone())));
+    for (binary, name) in others {
         if !rows
             .iter()
-            .any(|(known, ..)| known.eq_ignore_ascii_case(binary))
+            .any(|(known, ..)| known.eq_ignore_ascii_case(&binary))
         {
-            rows.push((binary.clone(), binary.clone(), None));
+            rows.push((binary, name, false));
         }
     }
     rows
 }
 
-type AudioApp = (String, String, Option<Arc<RenderImage>>);
-
-/// The icons already drawn for the applications playing sound, by executable.
+/// The icons already drawn, by executable.
 fn known_audio_icons() -> HashMap<String, Option<Arc<RenderImage>>> {
     LISTING.with(|listing| {
         listing
             .borrow()
             .audio_apps
             .iter()
-            .map(|(binary, _, icon)| (binary.clone(), icon.clone()))
+            .map(|app| (app.binary.clone(), app.icon.clone()))
             .collect()
     })
 }
 
-/// The applications playing sound; an icon already drawn is kept rather than drawn again each round.
-fn list_audio_apps(known: HashMap<String, Option<Arc<RenderImage>>>) -> Vec<AudioApp> {
-    screen::audio_applications()
+/// The panel's applications, with their icons; an icon already drawn is kept rather than drawn again each round.
+fn list_audio_apps(
+    known: HashMap<String, Option<Arc<RenderImage>>>,
+    chosen: Vec<String>,
+) -> Vec<AudioApp> {
+    let playing = screen::audio_applications();
+    let pairs: Vec<(String, String)> = playing
+        .iter()
+        .map(|app| (app.binary.clone(), app.name.clone()))
+        .collect();
+    let seen = load_seen();
+    audio_rows(&pairs, &seen, &chosen)
         .into_iter()
-        .map(|app| {
-            let icon = match known.get(&app.binary) {
+        .map(|(binary, name, is_playing)| {
+            let icon = match known.get(&binary) {
                 Some(icon) => icon.clone(),
-                None => app.icon.as_ref().and_then(render_image),
+                None => {
+                    let picture = match playing.iter().find(|app| app.binary == binary) {
+                        Some(app) => app.icon.clone(),
+                        None => screen::describe_application(&binary, &name).icon,
+                    };
+                    picture.as_ref().and_then(render_image)
+                }
             };
-            (app.binary, app.name, icon)
+            AudioApp {
+                binary,
+                name,
+                icon,
+                playing: is_playing,
+            }
         })
         .collect()
 }
 
-/// A new list of the applications playing sound; the icons of those gone are released.
+/// A new list of the panel's applications: those now playing are remembered, and the icons of those gone released.
 fn replace_audio_apps(listing: &mut Listing, apps: Vec<AudioApp>, cx: &mut gpui::App) {
-    for (binary, _, icon) in &listing.audio_apps {
-        let kept = apps.iter().any(|(other, ..)| other == binary);
-        if !kept && let Some(icon) = icon {
+    for app in &listing.audio_apps {
+        let kept = apps.iter().any(|other| other.binary == app.binary);
+        if !kept && let Some(icon) = &app.icon {
             cx.drop_image(icon.clone(), None);
         }
+    }
+    let playing: Vec<(String, String)> = apps
+        .iter()
+        .filter(|app| app.playing)
+        .map(|app| (app.binary.clone(), app.name.clone()))
+        .collect();
+    if let Some(seen) = remember(&load_seen(), &playing) {
+        crate::storage::set(
+            AUDIO_SEEN_KEY,
+            Value::Array(
+                seen.into_iter()
+                    .map(|(binary, name)| json!({"binary": binary, "name": name}))
+                    .collect(),
+            ),
+        );
     }
     listing.audio_apps = apps;
 }
@@ -1113,9 +1210,16 @@ impl Root {
                     return;
                 }
                 let known = known_audio_icons();
+                let chosen = AUDIO_MODAL.with(|modal| {
+                    modal
+                        .borrow()
+                        .as_ref()
+                        .map(|(_, selection)| selection.apps.clone())
+                        .unwrap_or_default()
+                });
                 let apps = cx
                     .background_executor()
-                    .spawn(async move { list_audio_apps(known) })
+                    .spawn(async move { list_audio_apps(known, chosen) })
                     .await;
                 let _ = cx.update(|cx| {
                     LISTING.with(|listing| replace_audio_apps(&mut listing.borrow_mut(), apps, cx));
@@ -1188,6 +1292,14 @@ impl Root {
                 let known: HashSet<SourceId> =
                     LISTING.with(|listing| listing.borrow().icons.keys().copied().collect());
                 let known_audio = known_audio_icons();
+                let chosen = this
+                    .update(cx, |root, _| {
+                        root.go_live
+                            .as_ref()
+                            .map(|state| state.audio.apps.clone())
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
                 let started = Instant::now();
                 let (sources, icons, devices, audio_apps) = cx
                     .background_executor()
@@ -1200,7 +1312,12 @@ impl Root {
                                 Some((source.id, source.icon.as_ref().and_then(render_image)?))
                             })
                             .collect();
-                        (sources, icons, list_devices(), list_audio_apps(known_audio))
+                        (
+                            sources,
+                            icons,
+                            list_devices(),
+                            list_audio_apps(known_audio, chosen),
+                        )
                     })
                     .await;
                 debug!(
@@ -1443,7 +1560,7 @@ impl Root {
             .map(|_| self.stream_upsell(cx));
         let modal = self
             .go_live_modal(window, cx)
-            .or_else(|| self.stream_audio_modal(cx));
+            .or_else(|| self.stream_audio_modal(window, cx));
         match (modal, upsell) {
             (None, None) => None,
             (Some(one), None) | (None, Some(one)) => Some(one),
@@ -1464,6 +1581,10 @@ impl Root {
         let upsell = account.needs_hd_upsell();
         let (resolution, fps) = state.prefs.shown(account);
         let is_game = state.game.is_some();
+        // The modal shrinks to a smaller window (or a larger zoom) rather than being cut off.
+        let viewport = window.viewport_size();
+        let fit_width = 960f32.min((f32::from(viewport.width) - 48.).max(0.));
+        let fit_height = 608f32.min((f32::from(viewport.height) - 112.).max(0.));
         let choose_channel = state.game.as_ref().is_some_and(|game| game.choose_channel);
 
         let tab = |tab: Tab, label: &'static str, glyph: &'static str, cx: &mut Context<Root>| {
@@ -1882,7 +2003,7 @@ impl Root {
                     match &state.step {
                         Step::Choose => self.go_live_portal_choices(cx),
                         Step::Picking { window } => go_live_picking(*window),
-                        Step::Chosen(_) => self.go_live_chosen(state, cx),
+                        Step::Chosen(_) => self.go_live_chosen(state, (fit_width, fit_height), cx),
                     }
                 }
                 Content::Cards => div()
@@ -1897,20 +2018,16 @@ impl Root {
             }
         };
 
-        let modal_width = if is_game {
-            960f32.min((f32::from(window.viewport_size().width) - 48.).max(0.))
-        } else {
-            960.
-        };
+        let modal_width = fit_width;
         let modal_height = if is_game {
             let desired = if choose_channel {
                 530.
             } else {
                 (modal_width - 2.) * 9. / 16. + if upsell { 112. } else { 56. } + 26.
             };
-            desired.min((f32::from(window.viewport_size().height) - 112.).max(0.))
+            desired.min((f32::from(viewport.height) - 112.).max(0.))
         } else {
-            608.
+            fit_height
         };
 
         let modal = div()
@@ -2074,18 +2191,32 @@ impl Root {
     }
 
     /// The chosen source: its live preview, and beside it whose sound goes with it.
-    fn go_live_chosen(&self, state: &State, cx: &mut Context<Self>) -> AnyElement {
+    fn go_live_chosen(
+        &self,
+        state: &State,
+        modal: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Step::Chosen(source) = &state.step else {
             return div().into_any_element();
         };
         let window = matches!(source.id, SourceId::Window(_));
+        // Half the content's width at most, and short enough for its name row under it: the content is the modal less
+        // its 24px and 40px sides, its 72px tabs, its footer and paddings.
+        let (modal_width, modal_height) = modal;
+        let mut preview_width = ((modal_width - 64. - 24.) * 0.55).clamp(0., 480.);
+        let tallest = (modal_height - 72. - 72. - 24. - 16. - 44.).max(0.);
+        if preview_width * 9. / 16. > tallest {
+            preview_width = tallest * 16. / 9.;
+        }
+        let preview_height = preview_width * 9. / 16.;
         div()
             .size_full()
             .flex()
             .gap(px(24.))
             .child(
                 div()
-                    .w(px(480.))
+                    .w(px(preview_width))
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -2093,7 +2224,7 @@ impl Root {
                     .child(
                         div()
                             .w_full()
-                            .h(px(270.))
+                            .h(px(preview_height))
                             .rounded(px(8.))
                             .overflow_hidden()
                             .bg(rgba(0x000000ff))
@@ -2202,90 +2333,118 @@ impl Root {
                 }))
                 .child(label)
         };
-        let playing = LISTING.with(|listing| listing.borrow().audio_apps.clone());
-        let rows = audio_rows(&playing, &selection.apps);
+        let apps = LISTING.with(|listing| listing.borrow().audio_apps.clone());
         let description = match selection.mode {
             screen::AudioMode::System => dc_intl::tr(
                 "Everything playing on your computer, except gravecord. Turn off the apps you want to leave out.",
             ),
             screen::AudioMode::Only => dc_intl::tr("Only the apps you turn on are heard."),
         };
-        let row_list = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, (binary, name, picture))| {
-                let listed = selection
-                    .apps
-                    .iter()
-                    .any(|app| app.eq_ignore_ascii_case(&binary));
-                let heard = match selection.mode {
-                    screen::AudioMode::System => !listed,
-                    screen::AudioMode::Only => listed,
-                };
-                div()
-                    .id(SharedString::from(format!("stream-audio-app-{index}")))
-                    .h(px(48.))
-                    .flex_none()
-                    .px(px(12.))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color("--interactive-background-hover")))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit_audio(
-                            at,
-                            |selection| match selection
-                                .apps
-                                .iter()
-                                .position(|app| app.eq_ignore_ascii_case(&binary))
-                            {
-                                Some(found) => {
-                                    selection.apps.remove(found);
-                                }
-                                None => selection.apps.push(binary.clone()),
-                            },
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when_some(picture.clone(), |this, picture| {
-                                this.child(gpui::img(picture).size_full())
-                            })
-                            .when(picture.is_none(), |this| {
-                                this.child(icon(
-                                    "golive_tab_apps",
-                                    20.,
-                                    "--interactive-icon-default",
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(16.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-default"))
-                            .child(name),
-                    )
-                    .child(super::create_channel::switch(heard))
-            })
-            .collect::<Vec<_>>();
+        let row = |index: usize, app: AudioApp, cx: &mut Context<Root>| {
+            let AudioApp {
+                binary,
+                name,
+                icon: picture,
+                ..
+            } = app;
+            let listed = selection
+                .apps
+                .iter()
+                .any(|app| app.eq_ignore_ascii_case(&binary));
+            let heard = match selection.mode {
+                screen::AudioMode::System => !listed,
+                screen::AudioMode::Only => listed,
+            };
+            div()
+                .id(SharedString::from(format!("stream-audio-app-{index}")))
+                .h(px(48.))
+                .flex_none()
+                .px(px(12.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .cursor_pointer()
+                .hover(|style| style.bg(color("--interactive-background-hover")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit_audio(
+                        at,
+                        |selection| match selection
+                            .apps
+                            .iter()
+                            .position(|app| app.eq_ignore_ascii_case(&binary))
+                        {
+                            Some(found) => {
+                                selection.apps.remove(found);
+                            }
+                            None => selection.apps.push(binary.clone()),
+                        },
+                        cx,
+                    );
+                }))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(picture.clone(), |this, picture| {
+                            this.child(gpui::img(picture).size_full())
+                        })
+                        .when(picture.is_none(), |this| {
+                            this.child(icon("golive_tab_apps", 20., "--interactive-icon-default"))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--text-default"))
+                        .child(name),
+                )
+                .child(super::create_channel::switch(heard))
+        };
+        // Playing now first; then the apps heard before, so they can be set before they play again.
+        let group = |label: &'static str| {
+            div()
+                .pt(px(8.))
+                .pb(px(4.))
+                .px(px(12.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight(600.))
+                .text_color(color("--text-muted"))
+                .child(label)
+                .into_any_element()
+        };
+        let (now, before): (Vec<AudioApp>, Vec<AudioApp>) =
+            apps.iter().cloned().partition(|app| app.playing);
+        let mut row_list: Vec<AnyElement> = Vec::new();
+        if !now.is_empty() {
+            row_list.push(group(dc_intl::tr("Playing Now")));
+        }
+        let mut index = 0;
+        for app in now {
+            row_list.push(row(index, app, cx).into_any_element());
+            index += 1;
+        }
+        if !before.is_empty() {
+            row_list.push(group(dc_intl::tr("Heard Before")));
+        }
+        for app in before {
+            row_list.push(row(index, app, cx).into_any_element());
+            index += 1;
+        }
         let pills = [
             mode_pill(screen::AudioMode::System, dc_intl::tr("All Apps"), cx),
             mode_pill(screen::AudioMode::Only, dc_intl::tr("Chosen Apps"), cx),
         ];
-        let empty = playing.is_empty() && selection.apps.is_empty();
+        let empty = apps.is_empty();
         div()
             .flex_1()
             .min_w(px(0.))
@@ -2374,7 +2533,9 @@ impl Root {
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .text_color(color("--text-muted"))
-                                    .child(dc_intl::tr("No apps are playing sound right now.")),
+                                    .child(dc_intl::tr(
+                                        "No apps are playing sound right now. Apps appear here once they play.",
+                                    )),
                             )
                         })
                         .children(row_list),
@@ -2384,7 +2545,7 @@ impl Root {
     }
 
     /// Stream Audio for a running stream: the same panel in a modal of its own, followed by the stream at once.
-    fn stream_audio_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn stream_audio_modal(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let selection = AUDIO_MODAL.with(|modal| {
             modal
                 .borrow()
@@ -2395,8 +2556,12 @@ impl Root {
         let modal = div()
             .id("stream-audio-modal")
             .occlude()
-            .w(px(480.))
-            .h(px(560.))
+            .w(px(480f32.min(
+                (f32::from(window.viewport_size().width) - 48.).max(0.),
+            )))
+            .h(px(560f32.min(
+                (f32::from(window.viewport_size().height) - 112.).max(0.),
+            )))
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
@@ -3492,10 +3657,32 @@ mod tests {
                 apps: vec!["vlc".to_owned()],
             }
         );
-        let playing = vec![("Firefox".to_owned(), "Firefox".to_owned(), None)];
-        let rows = audio_rows(&playing, &chosen.apps);
-        let names: Vec<&str> = rows.iter().map(|(binary, ..)| binary.as_str()).collect();
-        assert_eq!(names, ["Firefox", "mpv"]);
+    }
+
+    #[test]
+    fn apps_heard_before_are_listed_after_those_playing_and_remembered_newest_first() {
+        let pair = |binary: &str| (binary.to_owned(), binary.to_uppercase());
+        let playing = [pair("firefox")];
+        let seen = [pair("mpv"), pair("Firefox")];
+        let rows = audio_rows(&playing, &seen, &["vlc".to_owned(), "MPV".to_owned()]);
+        let listed: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|(binary, _, playing)| (binary.as_str(), *playing))
+            .collect();
+        assert_eq!(listed, [("firefox", true), ("mpv", false), ("vlc", false)]);
+
+        assert_eq!(
+            remember(&[pair("firefox")], &[pair("firefox")]),
+            None,
+            "nothing new"
+        );
+        let next = remember(&[pair("mpv"), pair("firefox")], &[pair("steam")]).unwrap();
+        assert_eq!(next[0], pair("steam"));
+        let full: Vec<(String, String)> = (0..AUDIO_SEEN_MAX)
+            .map(|n| pair(&format!("app{n}")))
+            .collect();
+        let next = remember(&full, &[pair("new")]).unwrap();
+        assert_eq!((next.len(), next[0].0.as_str()), (AUDIO_SEEN_MAX, "new"));
     }
 
     #[test]

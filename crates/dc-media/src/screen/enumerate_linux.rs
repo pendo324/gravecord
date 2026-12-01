@@ -46,27 +46,27 @@ pub(crate) fn sources() -> Vec<Source> {
 pub(crate) fn audio_applications() -> Vec<AudioApplication> {
     let mut found: Vec<AudioApplication> = audio_linux::applications()
         .into_iter()
-        .map(|application| {
-            let entry = desktop_entry(&application.binary);
-            let name = entry
-                .and_then(|entry| entry.name.clone())
-                .unwrap_or(application.name);
-            let icons = entry
-                .and_then(|entry| entry.icon.clone())
-                .into_iter()
-                .chain(application.icon)
-                .chain([application.binary.to_lowercase()]);
-            AudioApplication {
-                icon: icons
-                    .flat_map(|icon| icon_paths(&icon))
-                    .find_map(|path| decode_png(&path)),
-                binary: application.binary,
-                name,
-            }
-        })
+        .map(|application| describe(application.binary, application.name, application.icon))
         .collect();
     found.sort_by_key(|application| application.name.to_lowercase());
     found
+}
+
+/// An application by executable, with its desktop entry's name and icon when one matches; `name` when none does.
+pub(crate) fn describe(binary: String, name: String, icon: Option<String>) -> AudioApplication {
+    let entry = desktop_entry(&binary);
+    let icons = entry
+        .and_then(|entry| entry.icon.clone())
+        .into_iter()
+        .chain(icon)
+        .chain([binary.to_lowercase()]);
+    AudioApplication {
+        icon: icons
+            .flat_map(|icon| icon_paths(&icon))
+            .find_map(|path| decode_png(&path)),
+        name: entry.and_then(|entry| entry.name.clone()).unwrap_or(name),
+        binary,
+    }
 }
 
 /// What a desktop entry says of its application.
