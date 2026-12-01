@@ -1,6 +1,12 @@
 # Builds gravecord from source for Arch, with gpui's Wayland and X11 back ends, screen sharing through the
 # ScreenCast portal and keybinds through the GlobalShortcuts portal. Follows _branch; bump _zedcommit with the Zed
 # commit pinned in gravecord's README.
+#
+# Rebuilds are incremental: keep makepkg's $srcdir between runs (no --cleanbuild) and only what changed is compiled
+# again. The app is one very large crate, so it is built with nightly's parallel front end (-Zthreads) and incremental
+# release compilation, which sccache cannot cache, so sccache is bypassed here. Set _toolchain=nightly
+_threads=16 and
+# _threads= for the project's pinned stable toolchain.
 pkgname=gravecord
 pkgver=0.3.2.r0
 pkgrel=1
@@ -43,6 +49,8 @@ source=(
 )
 sha256sums=('SKIP'
             '95ba8be49302b5b4de8df0ae54350056c13fc90a23f2fe104cd54837a0977186')
+# Extracted by prepare() only when the pinned checkout changes, so the Zed crates keep their build.
+noextract=("zed-$_zedcommit.tar.gz")
 
 pkgver() {
   cd "$pkgname"
@@ -53,13 +61,23 @@ pkgver() {
 
 prepare() {
   cd "$pkgname"
-  rm -rf vendor/zed
-  mkdir -p vendor
-  mv "$srcdir/zed-$_zedcommit" vendor/zed
-  patch -d vendor/zed -Np1 -i "$srcdir/$pkgname/patches/gpui.patch"
+  # The pinned Zed commit with gravecord's patch, set up again only when either changes: a fresh copy would give every
+  # Zed crate new timestamps and rebuild them all.
+  local stamp
+  stamp="$_zedcommit $(sha256sum patches/gpui.patch | cut -d' ' -f1)"
+  if [[ "$(cat vendor/zed/.gravecord-prepared 2>/dev/null)" != "$stamp" ]]; then
+    rm -rf vendor/zed "$srcdir/zed-$_zedcommit"
+    mkdir -p vendor
+    bsdtar -xf "$srcdir/zed-$_zedcommit.tar.gz" -C "$srcdir"
+    mv "$srcdir/zed-$_zedcommit" vendor/zed
+    patch -d vendor/zed -Np1 -i "$srcdir/$pkgname/patches/gpui.patch"
+    printf '%s\n' "$stamp" > vendor/zed/.gravecord-prepared
+  fi
 
   export RUSTUP_TOOLCHAIN=$_toolchain
-  rustup toolchain install --profile minimal "$_toolchain"
+  # Installed once, not updated here: a new compiler throws away the incremental build.
+  rustup run "$_toolchain" rustc -V >/dev/null 2>&1 \
+    || rustup toolchain install --profile minimal "$_toolchain"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
@@ -68,6 +86,19 @@ build() {
   # rust-toolchain.toml names the Windows MSVC toolchain; use the same release for Linux.
   export RUSTUP_TOOLCHAIN=$_toolchain
   export CARGO_TARGET_DIR="$srcdir/target"
+  export CARGO_INCREMENTAL=1
+  export CARGO_PROFILE_RELEASE_INCREMENTAL=true
+  # sccache refuses incremental compilations.
+  export RUSTC_WRAPPER=
+  if [[ -n $_threads ]]; then
+    export RUSTFLAGS="${RUSTFLAGS:-} -Zthreads=$_threads"
+  fi
+  # makepkg's RUSTFLAGS replace any in cargo's config: name a fast linker again when one is installed.
+  if command -v wild >/dev/null; then
+    export RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-fuse-ld=wild"
+  elif command -v mold >/dev/null; then
+    export RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-fuse-ld=mold"
+  fi
   export GRAVECORD_BUILD_COMMIT=$(git rev-parse HEAD)
   export GRAVECORD_BUILD_DIRTY=0
   unset GRAVECORD_CHANNEL GRAVECORD_BUILD_VERSION
